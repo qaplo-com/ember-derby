@@ -6,10 +6,19 @@
 <link rel="icon" href="data:,">
 <title>Ember Derby — Ember Foxes vs Harbor Herons</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1526; }
+  /* Full-bleed canvas on a night-navy page; the game fills the window
+     at any size and never scrolls. */
+  :root { --page: #0b1526; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--page); }
   #game { position: fixed; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
   /* Read aloud, never shown: the status line screen readers announce. */
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #status {
+    position: absolute;
+    width: 1px; height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 </style>
 </head>
 <body>

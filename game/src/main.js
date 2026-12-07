@@ -12,15 +12,21 @@ import { render } from './render.js';
 import { stageScene } from './shots.js';
 import { mulberry32 } from './random.js';
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-canvas.width = VIEW_W;
-canvas.height = VIEW_H;
+// The boot state: the canvas, the match seed, and the scene the URL
+// asks for. The seed is stretched (×7919+13) so seed 1 and seed 2
+// play different matches.
+function bootState() {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  canvas.width = VIEW_W;
+  canvas.height = VIEW_H;
+  const params = new URLSearchParams(window.location.search);
+  const shot = params.get('shot');
+  const seed = Number(params.get('seed') ?? '1') || 1;
+  return { canvas, ctx, shot, seed, rng: mulberry32(seed * 7919 + 13) };
+}
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seed = Number(params.get('seed') ?? '1') || 1;
-const rng = mulberry32(seed * 7919 + 13);
+const { canvas, ctx, shot, seed, rng } = bootState();
 
 const match = newMatch(rng);
 const input = listenForInput(canvas);
@@ -34,13 +40,12 @@ let restartSeed = seed * 7919 + 13;
 const staging = shot !== null;
 if (staging) stageScene(match, shot, rng);
 
-function closestFoxToBall() {
-  const ball = match.ball;
+// The closest of a list to a point, by distance.
+function closestBy(players, x, y) {
   let best = null;
   let bestD = Infinity;
-  for (const p of match.players) {
-    if (p.team !== 'home' || p.role === 'keeper') continue;
-    const d = Math.hypot(p.x - ball.x, p.y - ball.y);
+  for (const p of players) {
+    const d = Math.hypot(p.x - x, p.y - y);
     if (d < bestD) {
       bestD = d;
       best = p;
@@ -48,6 +53,55 @@ function closestFoxToBall() {
   }
   return best;
 }
+
+// The nearest Fox outfielder to a point: the switch target, and the
+// pass target when the player clicks. Keepers are never picked, and
+// the passer himself is skipped when a point is given to exclude.
+function nearestFox(match, x, y, excludeId) {
+  const candidates = match.players.filter(
+    (p) => p.team === 'home' && p.role !== 'keeper' && p.id !== excludeId,
+  );
+  return closestBy(candidates, x, y);
+}
+
+// One queued action, as a handler. Each returns true when it has
+// spent the queue, so the first action that fires ends the frame's
+// handling — a press does exactly one thing. Pause and restart are
+// handled before the table (they work outside play, the table does not).
+const QUEUE_HANDLERS = [
+  {
+    when: (queued) => queued.switchPlayer,
+    run: () => {
+      const next = nearestFox(match, match.ball.x, match.ball.y);
+      if (next) match.controlledId = next.id;
+      return true;
+    },
+  },
+  {
+    when: (queued) => queued.shoot,
+    run: () => {
+      const me = controlled(match);
+      if (me && me.hasBall) takeShot(match, me);
+      return true;
+    },
+  },
+  {
+    when: (queued) => queued.click,
+    run: () => {
+      const me = controlled(match);
+      if (!me || !me.hasBall) return true;
+      // Pass toward the click: to the teammate nearest where you
+      // pointed, leading him on his run so the ball arrives where
+      // he is going.
+      const best = nearestFox(match, queued.click.x, queued.click.y, me.id);
+      if (best) {
+        const lead = leadPoint(best);
+        strikeBall(match, me, lead.x, lead.y, 520);
+      }
+      return true;
+    },
+  },
+];
 
 function applyQueued(queued) {
   if (queued.pause) paused = !paused;
@@ -59,34 +113,8 @@ function applyQueued(queued) {
     return;
   }
   if (match.phase !== 'play') return;
-  if (queued.switchPlayer) {
-    const next = closestFoxToBall();
-    if (next) match.controlledId = next.id;
-    return;
-  }
-  const me = controlled(match);
-  if (!me || !me.hasBall) return;
-  if (queued.shoot) {
-    takeShot(match, me);
-    return;
-  }
-  if (queued.click) {
-    // Pass toward the click: to the teammate nearest where you pointed,
-    // leading him on his run so the ball arrives where he is going.
-    let best = null;
-    let bestD = Infinity;
-    for (const p of match.players) {
-      if (p.team !== 'home' || p.id === me.id || p.role === 'keeper') continue;
-      const d = Math.hypot(p.x - queued.click.x, p.y - queued.click.y);
-      if (d < bestD) {
-        bestD = d;
-        best = p;
-      }
-    }
-    if (best) {
-      const lead = leadPoint(best);
-      strikeBall(match, me, lead.x, lead.y, 520);
-    }
+  for (const handler of QUEUE_HANDLERS) {
+    if (handler.when(queued) && handler.run()) return;
   }
 }
 
@@ -99,6 +127,19 @@ function updateStatusLine() {
   }
 }
 
+// One frame of the live match: AI, physics, and the steal-back rule —
+// when the Herons win the ball, control jumps to the Fox nearest it.
+function stepLive(dt) {
+  const before = match.ball.lastTouch;
+  const dir = wantedDirection(input);
+  refreshAI(match, dt);
+  advanceMatch(match, { vx: dir.x, vy: dir.y, sprint: wantsSprint(input) }, dt, rng);
+  if (before === 'home' && match.ball.lastTouch === 'away' && match.phase === 'play') {
+    const next = nearestFox(match, match.ball.x, match.ball.y);
+    if (next) match.controlledId = next.id;
+  }
+}
+
 function tick(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
@@ -106,15 +147,7 @@ function tick(now) {
   applyQueued(queued);
 
   if (!staging && !paused && match.phase !== 'fulltime') {
-    // When the Herons win the ball, control jumps to the Fox nearest it.
-    const before = match.ball.lastTouch;
-    const dir = wantedDirection(input);
-    refreshAI(match, dt);
-    advanceMatch(match, { vx: dir.x, vy: dir.y, sprint: wantsSprint(input) }, dt, rng);
-    if (before === 'home' && match.ball.lastTouch === 'away' && match.phase === 'play') {
-      const next = closestFoxToBall();
-      if (next) match.controlledId = next.id;
-    }
+    stepLive(dt);
   }
 
   // Shot scenes render at a fixed moment, so the crowd is caught mid-bounce.

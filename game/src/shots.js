@@ -4,6 +4,11 @@
 // pattern (the starter's shots.json drives ?shot=…&seed=…): the scenes
 // are real renders of the game's own code, frozen mid-play so a
 // screenshot catches the game at its best.
+//
+// Each scene is one row of a table — its phase, clock and score, and
+// the setup that poses it — instead of a chain of ifs. The order the
+// seeded draws happen in never changes: the kick-off reset first,
+// then the scene's own posing, so a seed always stages the same way.
 
 import { PITCH } from './config.js';
 import { controlled, resetForKickoff, burstConfetti } from './world.js';
@@ -11,8 +16,9 @@ import { controlled, resetForKickoff, burstConfetti } from './world.js';
 // One confetti piece, aged by hand: it keeps its velocity, falls
 // under gravity, spins, and burns out.
 function stepConfettiPiece(piece, seconds) {
+  piece.vy += 300 * seconds;
   piece.x += piece.vx * seconds;
-  piece.y += piece.vy * seconds + 0.5 * 300 * seconds * seconds;
+  piece.y += piece.vy * seconds - 0.5 * 300 * seconds * seconds;
   piece.rot += piece.vr * seconds;
   piece.life -= seconds;
 }
@@ -35,29 +41,41 @@ function spreadOutfield(match, rng, cx, cy, spreadX, spreadY) {
   const midY = PITCH.y + PITCH.h / 2;
   for (const player of match.players) {
     if (player.role === 'keeper') continue;
-    const jx = midX + (rng() - 0.5) * spreadX + (cx - midX) * 0.4;
-    const jy = midY + (rng() - 0.5) * spreadY + (cy - midY) * 0.4;
+    const driftX = (rng() - 0.5) * spreadX;
+    const driftY = (rng() - 0.5) * spreadY;
+    const jx = midX + driftX + (cx - midX) * 0.4;
+    const jy = midY + driftY + (cy - midY) * 0.4;
     player.x = clampToPitch(jx, PITCH.x + 20, PITCH.x + PITCH.w - 20);
     player.y = clampToPitch(jy, PITCH.y + 20, PITCH.y + PITCH.h - 20);
   }
 }
 
-// The through ball of the 'play' scene: the No. 8 has just slipped
-// it to the captain, who is running onto it toward the far post.
-// Returns the two marks, so the scene can put the passer and captain
-// back on them after the outfield is spread around them.
-function stageThroughBall(match, cy) {
-  const passer = match.players.find((p) => p.id === 'home-3');
-  const captain = controlled(match);
-  const spots = {
+// The marks of the 'play' scene: the No. 8 has just slipped a through
+// ball to the captain, who is running onto it toward the far post.
+function throughBallMarks(cy) {
+  return {
     passer: { x: PITCH.x + PITCH.w * 0.5, y: cy + 60 },
     captain: { x: PITCH.x + PITCH.w * 0.78, y: cy - 80 },
   };
-  passer.x = spots.passer.x;
-  passer.y = spots.passer.y;
+}
+
+// Put two players back on their marks, after the outfield was spread
+// around them.
+function restoreMarks(match, marks) {
+  const passer = match.players.find((p) => p.id === 'home-3');
+  const captain = controlled(match);
+  passer.x = marks.passer.x;
+  passer.y = marks.passer.y;
+  captain.x = marks.captain.x;
+  captain.y = marks.captain.y;
+}
+
+// The through ball itself, rolling between the passer and the captain.
+// Its trail is what makes the pass read as moving in a still shot.
+function rollThroughBall(match, marks) {
+  const passer = match.players.find((p) => p.id === 'home-3');
+  const captain = controlled(match);
   passer.hasBall = false;
-  captain.x = spots.captain.x;
-  captain.y = spots.captain.y;
   const ball = match.ball;
   ball.owner = null;
   ball.x = (passer.x + captain.x) / 2;
@@ -65,7 +83,6 @@ function stageThroughBall(match, cy) {
   ball.vx = 380;
   ball.vy = -190;
   ball.lastTouch = 'home';
-  // The trail is what makes the pass read as moving in a still shot.
   ball.trail = [];
   for (let i = 1; i <= 5; i++) {
     ball.trail.push({
@@ -73,7 +90,22 @@ function stageThroughBall(match, cy) {
       y: ball.y - ball.vy * 0.03 * i,
     });
   }
-  return spots;
+}
+
+// Stage the through ball: marks, the ball between them, then the
+// outfield spread around the captain — and the two back on their marks.
+function stageThroughBall(match, rng, cy) {
+  const marks = throughBallMarks(cy);
+  const passer = match.players.find((p) => p.id === 'home-3');
+  const captain = controlled(match);
+  passer.x = marks.passer.x;
+  passer.y = marks.passer.y;
+  captain.x = marks.captain.x;
+  captain.y = marks.captain.y;
+  rollThroughBall(match, marks);
+  spreadOutfield(match, rng, marks.captain.x, marks.captain.y, 700, 340);
+  restoreMarks(match, marks);
+  return marks;
 }
 
 // The shared opening of a scene: fresh kick-off, then the scene sets
@@ -86,34 +118,24 @@ function stageBase(match, rng, phase, clock, home, away) {
   match.score = { home, away };
 }
 
-export function stageScene(match, shot, rng) {
-  const cy = PITCH.y + PITCH.h / 2;
-  if (shot === 'start') {
-    // Kick-off: both teams in formation, 0-0, the clock untouched.
+// One scene's posing, after its base is staged. Each takes the match,
+// the rng and the centre line, and leaves the match frozen mid-play.
+const SCENES = {
+  // Kick-off: both teams in formation, 0-0, the clock untouched.
+  start(match, rng) {
     resetForKickoff(match, 'home', rng);
     match.clock = 120;
-    return;
-  }
-  if (shot === 'play') {
-    // Mid-match: Ember lead 1-0, 1:12 left, and the move is on — the
-    // No. 8 has just slipped a through ball to the captain, who is
-    // running onto it toward the far post, the Herons pressing.
+  },
+  // Mid-match: Ember lead 1-0, 1:12 left, and the move is on — the
+  // No. 8 has just slipped a through ball to the captain, who is
+  // running onto it toward the far post, the Herons pressing.
+  play(match, rng, cy) {
     stageBase(match, rng, 'play', 72, 1, 0);
-    const spots = stageThroughBall(match, cy);
-    spreadOutfield(match, rng, spots.captain.x, spots.captain.y, 700, 340);
-    // spreadOutfield moves everyone; put the passer and captain back
-    // on their marks so the through ball reads.
-    const passer = match.players.find((p) => p.id === 'home-3');
-    const captain = controlled(match);
-    passer.x = spots.passer.x;
-    passer.y = spots.passer.y;
-    captain.x = spots.captain.x;
-    captain.y = spots.captain.y;
-    return;
-  }
-  if (shot === 'goal') {
-    // The moment after a goal: the ball in the Herons' net, the crowd
-    // on its feet, GOAL! across the screen, 1-0 to the Foxes.
+    stageThroughBall(match, rng, cy);
+  },
+  // The moment after a goal: the ball in the Herons' net, the crowd
+  // on its feet, GOAL! across the screen, 1-0 to the Foxes.
+  goal(match, rng, cy) {
     stageBase(match, rng, 'goal', 96, 1, 0);
     match.phaseTime = 0.4;
     match.goalScorer = 'home';
@@ -127,19 +149,26 @@ export function stageScene(match, shot, rng) {
     ageConfetti(match.confetti, 0.6);
     match.log.push('Ember Foxes strike — 1 : 0');
     spreadOutfield(match, rng, PITCH.x + PITCH.w - 200, cy, 500, 300);
-    return;
-  }
-  if (shot === 'end') {
-    // Full time: 2-1 to the Foxes, the final whistle blown.
+  },
+  // Full time: 2-1 to the Foxes, the final whistle blown.
+  end(match, rng) {
     stageBase(match, rng, 'fulltime', 0, 2, 1);
     match.goalScorer = null;
     match.crowdExcite = 0.4;
     match.ball.owner = null;
     match.ball.x = PITCH.x + PITCH.w / 2;
-    match.ball.y = cy;
+    match.ball.y = PITCH.y + PITCH.h / 2;
     match.log.push('Ember Foxes strike — 1 : 0');
     match.log.push('Harbor Herons strike — 1 : 1');
     match.log.push('Ember Foxes strike — 2 : 1');
+  },
+};
+
+export function stageScene(match, shot, rng) {
+  const cy = PITCH.y + PITCH.h / 2;
+  const scene = SCENES[shot];
+  if (scene) {
+    scene(match, rng, cy);
     return;
   }
   // An unknown shot name: leave the match as a fresh kick-off.

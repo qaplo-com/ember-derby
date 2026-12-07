@@ -3,64 +3,76 @@
 // phase a match is in) and the ways it is set up or reset. It draws
 // nothing and reads no input; physics and the renderer work on the
 // state it builds here.
+//
+// The formation is a table of slots and the state is built by small
+// named steps, so the shape of a team and the shape of a match are
+// each readable in one place. The order the seeded draws happen in
+// never changes: a slot's jitter, then the next slot, home team first
+// — a seed always lines the teams up the same way.
 
 import { MATCH_SECONDS, PITCH, PLAYER, TEAMS } from './config.js';
 
 // Where each shirt stands, as fractions across the pitch. The home side
 // attacks to the right; the away side mirrors. The forward starts a
 // touch off-centre (0.44, mirrored to 0.56) so the two forwards are
-// not standing on the same spot at kick-off.
-const SHAPE = [
-  { role: 'keeper', fx: 0.04, fy: 0.5, number: 1 },
-  { role: 'defender', fx: 0.26, fy: 0.22, number: 4 },
-  { role: 'defender', fx: 0.26, fy: 0.78, number: 5 },
-  { role: 'midfield', fx: 0.5, fy: 0.38, number: 8 },
-  { role: 'forward', fx: 0.44, fy: 0.62, number: 10 },
+// not standing on the same spot at kick-off. One row per shirt: role,
+// shirt number, and the fraction across and down the pitch.
+const FORMATION = [
+  { role: 'keeper', number: 1, fx: 0.04, fy: 0.5 },
+  { role: 'defender', number: 4, fx: 0.26, fy: 0.22 },
+  { role: 'defender', number: 5, fx: 0.26, fy: 0.78 },
+  { role: 'midfield', number: 8, fx: 0.5, fy: 0.38 },
+  { role: 'forward', number: 10, fx: 0.44, fy: 0.62 },
 ];
 
-// One shirt's spot, with a breath of jitter so the formation never
+// One slot's spot, with a breath of jitter so the formation never
 // looks stamped out. The jitter is drawn from the match's own rng, in
-// the same order every time, so a seed always lines the teams up the
-// same way.
-function spotFor(slot, mirror, rng) {
+// the same order every time.
+function slotSpot(slot, mirror, rng) {
   const along = mirror ? 1 - slot.fx : slot.fx;
+  const jitterX = (rng() - 0.5) * 6;
+  const jitterY = (rng() - 0.5) * 6;
   return {
-    x: PITCH.x + along * PITCH.w + (rng() - 0.5) * 6,
-    y: PITCH.y + slot.fy * PITCH.h + (rng() - 0.5) * 6,
+    x: PITCH.x + along * PITCH.w + jitterX,
+    y: PITCH.y + slot.fy * PITCH.h + jitterY,
+  };
+}
+
+// One shirt on the pitch: identity and kit from the slot, position
+// from the slot's spot, and the per-player state a match starts with.
+function dressSlot(slot, index, team, spot, centre) {
+  return {
+    id: `${team.key}-${index}`,
+    team: team.key,
+    role: slot.role,
+    number: slot.number,
+    x: spot.x,
+    y: spot.y,
+    vx: 0,
+    vy: 0,
+    facing: team.attacks,
+    stamina: PLAYER.staminaMax,
+    sprinting: false,
+    hasBall: false,
+    // Where the AI is running to, re-picked every AI_THINK seconds.
+    targetX: centre.x,
+    targetY: centre.y,
+    thinkIn: 0,
   };
 }
 
 function lineUp(team, mirror, rng) {
-  const midX = PITCH.x + PITCH.w / 2;
-  const midY = PITCH.y + PITCH.h / 2;
-  return SHAPE.map((slot, i) => {
-    const spot = spotFor(slot, mirror, rng);
-    return {
-      id: `${team.key}-${i}`,
-      team: team.key,
-      role: slot.role,
-      number: slot.number,
-      x: spot.x,
-      y: spot.y,
-      vx: 0,
-      vy: 0,
-      facing: team.attacks,
-      stamina: PLAYER.staminaMax,
-      sprinting: false,
-      hasBall: false,
-      // Where the AI is running to, re-picked every AI_THINK seconds.
-      targetX: midX,
-      targetY: midY,
-      thinkIn: 0,
-    };
-  });
+  const centre = { x: PITCH.x + PITCH.w / 2, y: PITCH.y + PITCH.h / 2 };
+  return FORMATION.map((slot, i) => dressSlot(slot, i, team, slotSpot(slot, mirror, rng), centre));
 }
 
 // A ball at rest on the centre spot, going nowhere.
 function freshBall() {
+  const cx = PITCH.x + PITCH.w / 2;
+  const cy = PITCH.y + PITCH.h / 2;
   return {
-    x: PITCH.x + PITCH.w / 2,
-    y: PITCH.y + PITCH.h / 2,
+    x: cx,
+    y: cy,
     vx: 0,
     vy: 0,
     height: 0,
@@ -70,8 +82,9 @@ function freshBall() {
   };
 }
 
-export function newMatch(seed) {
-  const rng = seed;
+// The untouched state of a fresh match: kick-off phase, a full clock,
+// no score, both teams lined up, and the captain on the ball.
+function freshState(rng) {
   const foxes = lineUp(TEAMS.home, false, rng);
   const herons = lineUp(TEAMS.away, true, rng);
   return {
@@ -92,12 +105,22 @@ export function newMatch(seed) {
   };
 }
 
+export function newMatch(seed) {
+  return freshState(seed);
+}
+
+// The players of one side, and the two lookups the loop needs: the
+// player the human drives, and the player holding the ball.
+function sidePlayers(match, teamKey) {
+  return match.players.filter((p) => p.team === teamKey);
+}
+
 export function foxes(match) {
-  return match.players.filter((p) => p.team === 'home');
+  return sidePlayers(match, 'home');
 }
 
 export function herons(match) {
-  return match.players.filter((p) => p.team === 'away');
+  return sidePlayers(match, 'away');
 }
 
 export function controlled(match) {
@@ -105,14 +128,17 @@ export function controlled(match) {
 }
 
 export function withBall(match) {
-  if (!match.ball.owner) return null;
-  return match.players.find((p) => p.id === match.ball.owner) ?? null;
+  const owner = match.ball.owner;
+  if (!owner) return null;
+  return match.players.find((p) => p.id === owner) ?? null;
 }
 
 // The ball back on the centre spot, at rest, going nowhere.
 function centreBall(ball) {
-  ball.x = PITCH.x + PITCH.w / 2;
-  ball.y = PITCH.y + PITCH.h / 2;
+  const cx = PITCH.x + PITCH.w / 2;
+  const cy = PITCH.y + PITCH.h / 2;
+  ball.x = cx;
+  ball.y = cy;
   ball.vx = 0;
   ball.vy = 0;
   ball.height = 0;
@@ -153,8 +179,9 @@ export function resetForKickoff(match, kickingOff, rng) {
 // the air. The draws come from the match's own rng, in a fixed order,
 // so a goal always bursts the same way for a given seed.
 function confettiPiece(goalX, cy, palette, rng) {
+  const spread = (rng() - 0.5);
   return {
-    x: goalX + (rng() - 0.5) * 48,
+    x: goalX + spread * 48,
     y: cy + (rng() - 0.5) * 140,
     vx: (rng() - 0.5) * 280,
     vy: -70 - rng() * 240,
@@ -177,6 +204,15 @@ export function burstConfetti(match, scoringTeam, rng) {
   match.confetti = pieces;
 }
 
+// The shared tail of a phase change: the ball dead, the phase set,
+// its timer at zero.
+function settlePhase(match, phase) {
+  match.phase = phase;
+  match.phaseTime = 0;
+  match.ball.vx = 0;
+  match.ball.vy = 0;
+}
+
 export function awardGoal(match, scoringTeam, rng) {
   match.score[scoringTeam] += 1;
   match.goalScorer = scoringTeam;
@@ -184,16 +220,10 @@ export function awardGoal(match, scoringTeam, rng) {
   burstConfetti(match, scoringTeam, rng ?? Math.random);
   const name = scoringTeam === 'home' ? TEAMS.home.name : TEAMS.away.name;
   match.log.push(`${name} strike — ${match.score.home} : ${match.score.away}`);
-  match.phase = 'goal';
-  match.phaseTime = 0;
-  match.ball.vx = 0;
-  match.ball.vy = 0;
+  settlePhase(match, 'goal');
   match.ball.owner = null;
 }
 
 export function blowFullTime(match) {
-  match.phase = 'fulltime';
-  match.phaseTime = 0;
-  match.ball.vx = 0;
-  match.ball.vy = 0;
+  settlePhase(match, 'fulltime');
 }

@@ -40,24 +40,34 @@ const limits: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
-function copyTree(name: string): void {
-  const from = join(rootDir, name);
-  if (!existsSync(from)) return;
-  cpSync(from, join(destDir, name), { recursive: true });
+// The inputs, in the order they are copied: the game itself, then the
+// screenshots it is judged by. A missing tree is skipped, never an
+// error — the dossier is what refuses a bad entry, not the copy.
+const INPUTS = ['game', 'screenshots'];
+
+function copyInputs(): void {
+  for (const name of INPUTS) {
+    const from = join(rootDir, name);
+    if (!existsSync(from)) continue;
+    mkdirSync(join(destDir, name), { recursive: true });
+    cpSync(from, join(destDir, name), { recursive: true });
+  }
+}
+
+// Build the dossier from the copied output. buildDossier stops at its
+// first refusal; say what it refused and exit 1. The grader keeps a
+// run's output from you, so a local run (above) is where you read
+// this before you submit.
+function writeDossier(): void {
+  try {
+    writeFileSync(join(destDir, 'dossier.json'), buildDossier(destDir, limits));
+  } catch (err) {
+    if (!(err instanceof DossierError)) throw err;
+    console.error(`main.ts: no dossier.json written: ${err.message}`);
+    process.exitCode = 1;
+  }
 }
 
 mkdirSync(destDir, { recursive: true });
-copyTree('game');
-mkdirSync(join(destDir, 'screenshots'), { recursive: true });
-copyTree('screenshots');
-
-try {
-  writeFileSync(join(destDir, 'dossier.json'), buildDossier(destDir, limits));
-} catch (err) {
-  if (!(err instanceof DossierError)) throw err;
-  // buildDossier stops at its first refusal; say what it refused and
-  // exit 1. The grader keeps a run's output from you, so a local run
-  // (above) is where you read this before you submit.
-  console.error(`main.ts: no dossier.json written: ${err.message}`);
-  process.exitCode = 1;
-}
+copyInputs();
+writeDossier();

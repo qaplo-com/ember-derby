@@ -2,19 +2,26 @@
 // One job: move the players and the ball, and decide when the ball has
 // crossed a goal line. No drawing, no input, no AI choices here — only
 // motion, collisions with the walls, and the rules of the ball.
+//
+// The match steps through a table of phase handlers, and the walls are
+// one spec walked in order, so the flow of a frame is readable in one
+// place instead of spread over branches.
 
 import { BALL, PITCH, PLAYER } from './config.js';
 import { awardGoal, blowFullTime, resetForKickoff, withBall } from './world.js';
 import { chaseVelocity, decideOnBall, pickReceiver } from './ai.js';
 
 function limit(v, min, max) {
-  return Math.max(min, Math.min(max, v));
+  return v < min ? min : v > max ? max : v;
 }
 
+// Move a player, clamped to the pitch plus a margin, and turn him to
+// face the way he is running when he is actually moving.
 function shiftPlayer(player, vx, vy, dt) {
   player.x = limit(player.x + vx * dt, PITCH.x - 30, PITCH.x + PITCH.w + 30);
   player.y = limit(player.y + vy * dt, PITCH.y - 30, PITCH.y + PITCH.h + 30);
-  if (Math.hypot(vx, vy) > 10) player.facing = vx >= 0 ? 1 : -1;
+  const moving = Math.hypot(vx, vy) > 10;
+  if (moving) player.facing = vx >= 0 ? 1 : -1;
 }
 
 // Where a pass should be aimed: ahead of the receiver, on his run, so
@@ -28,37 +35,49 @@ export function leadPoint(receiver) {
   };
 }
 
-// Strike the ball from `from` toward a point, at a given pace.
+// Strike the ball from `from` toward a point, at a given pace. The
+// direction is the unit vector from the striker to the target.
 export function strikeBall(match, from, targetX, targetY, speed) {
   const dx = targetX - from.x;
   const dy = targetY - from.y;
   const d = Math.hypot(dx, dy) || 1;
+  const ux = dx / d;
+  const uy = dy / d;
   const ball = match.ball;
-  ball.vx = (dx / d) * speed;
-  ball.vy = (dy / d) * speed;
+  ball.vx = ux * speed;
+  ball.vy = uy * speed;
   ball.owner = null;
   from.hasBall = false;
   ball.lastTouch = from.team;
   return ball;
 }
 
-// A shot is placed, not blasted down the middle: aim at the corner
-// furthest from where the keeper is standing.
-export function takeShot(match, shooter) {
-  const goalX = shooter.team === 'home' ? PITCH.x + PITCH.w : PITCH.x;
+// The corner a shot is placed in: the one furthest from where the
+// keeper is standing, ten units off the post. A shot is placed, not
+// blasted down the middle.
+function farCornerY(keeperY) {
   const cy = PITCH.y + PITCH.h / 2;
+  const awayFromKeeper = keeperY < cy ? 1 : -1;
+  return cy + awayFromKeeper * (PITCH.goalHalf - 10);
+}
+
+export function takeShot(match, shooter) {
+  const attackingRight = shooter.team === 'home';
+  const goalX = attackingRight ? PITCH.x + PITCH.w : PITCH.x;
   const keeper = match.players.find(
     (p) => p.team !== shooter.team && p.role === 'keeper',
   );
-  const keeperY = keeper ? keeper.y : cy;
-  const farCorner = cy + (keeperY < cy ? 1 : -1) * (PITCH.goalHalf - 10);
-  const ball = strikeBall(match, shooter, goalX, farCorner, BALL.shotSpeed);
+  const keeperY = keeper ? keeper.y : PITCH.y + PITCH.h / 2;
+  const ball = strikeBall(match, shooter, goalX, farCornerY(keeperY), BALL.shotSpeed);
   ball.height = BALL.shotLift;
   return ball;
 }
 
+// Is this height inside the goal mouth? A ball crossing a goal-side
+// wall within half the mouth's height of its centre is in.
 function insideMouth(y) {
-  return Math.abs(y - (PITCH.y + PITCH.h / 2)) <= PITCH.goalHalf;
+  const cy = PITCH.y + PITCH.h / 2;
+  return Math.abs(y - cy) <= PITCH.goalHalf;
 }
 
 // The goal celebration: players freeze, the crowd jumps, confetti
@@ -190,28 +209,84 @@ function wallSpecs() {
   ];
 }
 
+// Has the ball crossed this wall, on the side the wall sends it back from?
+function crossedWall(ball, wall) {
+  const at = wall.axis === 'x' ? ball.x : ball.y;
+  return wall.send === 1 ? at < wall.at : at > wall.at;
+}
+
+// Bounce the ball off one wall, back into the pitch at a little over
+// half its pace.
+function bounceOff(ball, wall) {
+  const speed = wall.axis === 'x' ? Math.abs(ball.vx) : Math.abs(ball.vy);
+  const away = wall.send * speed * 0.55;
+  if (wall.axis === 'x') {
+    ball.x = wall.at;
+    ball.vx = away;
+  } else {
+    ball.y = wall.at;
+    ball.vy = away;
+  }
+}
+
 // Side walls bounce the ball back in (arcade rules, no throw-ins — the
 // game never stalls), except through a goal mouth, which is a goal.
 function bounceWalls(match, rng) {
   const ball = match.ball;
   for (const wall of wallSpecs()) {
-    const beyond = wall.axis === 'x'
-      ? (wall.send === 1 ? ball.x < wall.at : ball.x > wall.at)
-      : (wall.send === 1 ? ball.y < wall.at : ball.y > wall.at);
-    if (!beyond) continue;
+    if (!crossedWall(ball, wall)) continue;
     if (wall.mouth && insideMouth(ball.y) && ball.owner === null) {
       awardGoal(match, wall.mouth, rng);
       return true;
     }
-    if (wall.axis === 'x') {
-      ball.x = wall.at;
-      ball.vx = wall.send * Math.abs(ball.vx) * 0.55;
-    } else {
-      ball.y = wall.at;
-      ball.vy = wall.send * Math.abs(ball.vy) * 0.55;
-    }
+    bounceOff(ball, wall);
   }
   return false;
+}
+
+// The human's player, moved by the wanted velocity. Sprinting drains
+// stamina; tired legs are slower at every pace, so a sprint has to be
+// spent wisely.
+function moveControlled(match, human, dt) {
+  const controlled = match.players.find((p) => p.id === match.controlledId);
+  if (!controlled) return;
+  const sprinting = human.sprint && controlled.stamina > 1;
+  const tired = controlled.stamina < PLAYER.tiredBelow ? PLAYER.tiredFactor : 1;
+  const speed = (sprinting ? PLAYER.sprintSpeed : PLAYER.walkSpeed) * tired;
+  controlled.stamina = limit(
+    controlled.stamina +
+      (sprinting ? -PLAYER.staminaDrain : PLAYER.staminaRegen) * dt,
+    0,
+    PLAYER.staminaMax,
+  );
+  controlled.sprinting = sprinting;
+  shiftPlayer(controlled, human.vx * speed, human.vy * speed, dt);
+}
+
+// Everyone else chases their AI destination.
+function moveAI(match, dt) {
+  for (const player of match.players) {
+    if (player.id === match.controlledId) continue;
+    player.sprinting = false;
+    const v = chaseVelocity(player, dt);
+    shiftPlayer(player, v.x, v.y, dt);
+  }
+}
+
+// What an AI carrier does with the ball: pass, shoot, or hold it.
+function actWithBall(match, carrier, rng) {
+  let decision = decideOnBall(match, carrier, rng);
+  if (!decision && match.holdTime > 2.0) {
+    const target = pickReceiver(match, carrier);
+    if (target) decision = { type: 'pass', target };
+  }
+  if (!decision) return;
+  if (decision.type === 'pass' && decision.target) {
+    const lead = leadPoint(decision.target);
+    strikeBall(match, carrier, lead.x, lead.y, BALL.passSpeed);
+    return;
+  }
+  if (decision.type === 'shoot') takeShot(match, carrier);
 }
 
 // One slice of open play.
@@ -223,30 +298,8 @@ function runPlay(match, human, dt, rng) {
     return;
   }
 
-  // The human's player. Sprinting drains stamina; tired legs are
-  // slower at every pace, so a sprint has to be spent wisely.
-  const controlled = match.players.find((p) => p.id === match.controlledId);
-  if (controlled) {
-    const sprinting = human.sprint && controlled.stamina > 1;
-    const tired = controlled.stamina < PLAYER.tiredBelow ? PLAYER.tiredFactor : 1;
-    const speed = (sprinting ? PLAYER.sprintSpeed : PLAYER.walkSpeed) * tired;
-    controlled.stamina = limit(
-      controlled.stamina +
-        (sprinting ? -PLAYER.staminaDrain : PLAYER.staminaRegen) * dt,
-      0,
-      PLAYER.staminaMax,
-    );
-    controlled.sprinting = sprinting;
-    shiftPlayer(controlled, human.vx * speed, human.vy * speed, dt);
-  }
-
-  // Everyone else chases their AI destination.
-  for (const player of match.players) {
-    if (player.id === match.controlledId) continue;
-    player.sprinting = false;
-    const v = chaseVelocity(player, dt);
-    shiftPlayer(player, v.x, v.y, dt);
-  }
+  moveControlled(match, human, dt);
+  moveAI(match, dt);
 
   // The ball: dribbled, or loose and rolling.
   const carrier = withBall(match);
@@ -267,34 +320,19 @@ function runPlay(match, human, dt, rng) {
   }
 }
 
-// What an AI carrier does with the ball: pass, shoot, or hold it.
-function actWithBall(match, carrier, rng) {
-  let decision = decideOnBall(match, carrier, rng);
-  if (!decision && match.holdTime > 2.0) {
-    const target = pickReceiver(match, carrier);
-    if (target) decision = { type: 'pass', target };
-  }
-  if (!decision) return;
-  if (decision.type === 'pass' && decision.target) {
-    const lead = leadPoint(decision.target);
-    strikeBall(match, carrier, lead.x, lead.y, BALL.passSpeed);
-    return;
-  }
-  if (decision.type === 'shoot') takeShot(match, carrier);
-}
+// The phase handlers: full time stops everything, a goal celebrates,
+// a kick-off waits, and play runs the match.
+const PHASE_STEPS = {
+  fulltime: () => {},
+  goal: (match, _human, dt, rng) => runCelebration(match, dt, rng),
+  kickoff: (match, _human, dt) => runKickoff(match, dt),
+  play: (match, human, dt, rng) => runPlay(match, human, dt, rng),
+};
 
 // Step the whole match forward by dt seconds. `human` carries the
 // controlled player's wanted velocity and sprint flag; `rng` is the
 // match's seeded generator (AI choices only).
 export function advanceMatch(match, human, dt, rng) {
-  if (match.phase === 'fulltime') return;
-  if (match.phase === 'goal') {
-    runCelebration(match, dt, rng);
-    return;
-  }
-  if (match.phase === 'kickoff') {
-    runKickoff(match, dt);
-    return;
-  }
-  runPlay(match, human, dt, rng);
+  const step = PHASE_STEPS[match.phase];
+  if (step) step(match, human, dt, rng);
 }

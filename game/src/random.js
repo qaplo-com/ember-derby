@@ -4,9 +4,10 @@
 // match seeds itself from Math.random instead; screenshots always use
 // seed 1, so they are reproducible.
 //
-// mulberry32 is a tiny, well-known generator. Its arithmetic below is
-// deliberately untouched — changing it would change every scene — only
-// the names around it are ours.
+// The core below is mulberry32, a tiny well-known generator. Its
+// arithmetic is left exactly as it is — changing it would change every
+// scene — and the two pickers are built on one shared draw so the
+// module has a single place where a random value becomes a choice.
 
 export function mulberry32(seed) {
   let state = seed >>> 0;
@@ -19,10 +20,17 @@ export function mulberry32(seed) {
   };
 }
 
+// One draw turned into an index: the single place a unit random value
+// becomes a whole-number choice. Both pickers below go through here.
+function drawIndex(rng, count) {
+  return Math.floor(rng() * count);
+}
+
 export function pickRandom(rng, list) {
-  return list[Math.floor(rng() * list.length)];
+  return list[drawIndex(rng, list.length)];
 }
 
 export function rangeRandom(rng, min, max) {
-  return min + rng() * (max - min);
+  const span = max - min;
+  return min + rng() * span;
 }
