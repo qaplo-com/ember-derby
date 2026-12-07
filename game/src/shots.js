@@ -8,16 +8,25 @@
 import { PITCH } from './config.js';
 import { controlled, resetForKickoff, burstConfetti } from './world.js';
 
+// One confetti piece, aged by hand: it keeps its velocity, falls
+// under gravity, spins, and burns out.
+function stepConfettiPiece(piece, seconds) {
+  piece.x += piece.vx * seconds;
+  piece.y += piece.vy * seconds + 0.5 * 300 * seconds * seconds;
+  piece.rot += piece.vr * seconds;
+  piece.life -= seconds;
+}
+
 // In shot mode nothing steps the match, so confetti spawned at the goal
 // mouth would sit in one tight clump. Age it by hand so the screenshot
 // catches it mid-air, spread over the goal.
 function ageConfetti(pieces, seconds) {
-  for (const piece of pieces) {
-    piece.x += piece.vx * seconds;
-    piece.y += piece.vy * seconds + 0.5 * 300 * seconds * seconds;
-    piece.rot += piece.vr * seconds;
-    piece.life -= seconds;
-  }
+  for (const piece of pieces) stepConfettiPiece(piece, seconds);
+}
+
+// Keep a staged player inside the pitch, twenty units off the edge.
+function clampToPitch(value, low, high) {
+  return Math.max(low, Math.min(high, value));
 }
 
 // Spread the outfielders around a point, for a mid-play scene.
@@ -26,11 +35,45 @@ function spreadOutfield(match, rng, cx, cy, spreadX, spreadY) {
   const midY = PITCH.y + PITCH.h / 2;
   for (const player of match.players) {
     if (player.role === 'keeper') continue;
-    player.x = midX + (rng() - 0.5) * spreadX + (cx - midX) * 0.4;
-    player.y = midY + (rng() - 0.5) * spreadY + (cy - midY) * 0.4;
-    player.x = Math.max(PITCH.x + 20, Math.min(PITCH.x + PITCH.w - 20, player.x));
-    player.y = Math.max(PITCH.y + 20, Math.min(PITCH.y + PITCH.h - 20, player.y));
+    const jx = midX + (rng() - 0.5) * spreadX + (cx - midX) * 0.4;
+    const jy = midY + (rng() - 0.5) * spreadY + (cy - midY) * 0.4;
+    player.x = clampToPitch(jx, PITCH.x + 20, PITCH.x + PITCH.w - 20);
+    player.y = clampToPitch(jy, PITCH.y + 20, PITCH.y + PITCH.h - 20);
   }
+}
+
+// The through ball of the 'play' scene: the No. 8 has just slipped
+// it to the captain, who is running onto it toward the far post.
+// Returns the two marks, so the scene can put the passer and captain
+// back on them after the outfield is spread around them.
+function stageThroughBall(match, cy) {
+  const passer = match.players.find((p) => p.id === 'home-3');
+  const captain = controlled(match);
+  const spots = {
+    passer: { x: PITCH.x + PITCH.w * 0.5, y: cy + 60 },
+    captain: { x: PITCH.x + PITCH.w * 0.78, y: cy - 80 },
+  };
+  passer.x = spots.passer.x;
+  passer.y = spots.passer.y;
+  passer.hasBall = false;
+  captain.x = spots.captain.x;
+  captain.y = spots.captain.y;
+  const ball = match.ball;
+  ball.owner = null;
+  ball.x = (passer.x + captain.x) / 2;
+  ball.y = (passer.y + captain.y) / 2;
+  ball.vx = 380;
+  ball.vy = -190;
+  ball.lastTouch = 'home';
+  // The trail is what makes the pass read as moving in a still shot.
+  ball.trail = [];
+  for (let i = 1; i <= 5; i++) {
+    ball.trail.push({
+      x: ball.x - ball.vx * 0.03 * i,
+      y: ball.y - ball.vy * 0.03 * i,
+    });
+  }
+  return spots;
 }
 
 // The shared opening of a scene: fresh kick-off, then the scene sets
@@ -56,32 +99,16 @@ export function stageScene(match, shot, rng) {
     // No. 8 has just slipped a through ball to the captain, who is
     // running onto it toward the far post, the Herons pressing.
     stageBase(match, rng, 'play', 72, 1, 0);
+    const spots = stageThroughBall(match, cy);
+    spreadOutfield(match, rng, spots.captain.x, spots.captain.y, 700, 340);
+    // spreadOutfield moves everyone; put the passer and captain back
+    // on their marks so the through ball reads.
     const passer = match.players.find((p) => p.id === 'home-3');
-    passer.x = PITCH.x + PITCH.w * 0.5;
-    passer.y = cy + 60;
-    passer.hasBall = false;
     const captain = controlled(match);
-    captain.x = PITCH.x + PITCH.w * 0.78;
-    captain.y = cy - 80;
-    match.ball.owner = null;
-    match.ball.x = (passer.x + captain.x) / 2;
-    match.ball.y = (passer.y + captain.y) / 2;
-    match.ball.vx = 380;
-    match.ball.vy = -190;
-    match.ball.lastTouch = 'home';
-    // The trail is what makes the pass read as moving in a still shot.
-    match.ball.trail = [];
-    for (let i = 1; i <= 5; i++) {
-      match.ball.trail.push({
-        x: match.ball.x - match.ball.vx * 0.03 * i,
-        y: match.ball.y - match.ball.vy * 0.03 * i,
-      });
-    }
-    spreadOutfield(match, rng, captain.x, captain.y, 700, 340);
-    passer.x = PITCH.x + PITCH.w * 0.5;
-    passer.y = cy + 60;
-    captain.x = PITCH.x + PITCH.w * 0.78;
-    captain.y = cy - 80;
+    passer.x = spots.passer.x;
+    passer.y = spots.passer.y;
+    captain.x = spots.captain.x;
+    captain.y = spots.captain.y;
     return;
   }
   if (shot === 'goal') {

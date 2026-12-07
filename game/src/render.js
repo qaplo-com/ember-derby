@@ -8,6 +8,24 @@ import { THEME } from './theme.js';
 import { mulberry32 } from './random.js';
 
 const C = THEME.colors;
+const TAU = Math.PI * 2;
+const BODY_R = 13;
+const RING_R = 19;
+const BALL_R = BALL.radius;
+
+// How hard the crowd jumps when a goal goes in, and how far the wave
+// travels: the lift is a bob on top of a front that sweeps the stands.
+function goalWave(dot, time, excite) {
+  if (excite <= 0.4) return 0;
+  const front = Math.sin(dot.x * 0.018 - time * 7);
+  return Math.max(0, front) * excite * 9;
+}
+
+function crowdLift(dot, time, excite) {
+  const bob = Math.abs(Math.sin(time * dot.bounce + dot.wobble));
+  const surge = 1 + excite * 5;
+  return 1 + bob * surge + goalWave(dot, time, excite);
+}
 
 // Seats in the stands: fixed dots, placed once from a fixed seed so
 // every run of the game draws the same crowd.
@@ -56,18 +74,11 @@ function clockText(secondsLeft) {
 }
 
 function paintCrowd(ctx, time, excite) {
+  ctx.globalAlpha = 0.85;
   for (const dot of crowdDots) {
-    const jump = Math.abs(Math.sin(time * dot.bounce + dot.wobble));
-    // A goal sets off a wave: a lift that travels across the stands
-    // from the end that conceded, on top of the ordinary bobbing.
-    const wave = excite > 0.4
-      ? Math.max(0, Math.sin(dot.x * 0.018 - time * 7)) * excite * 9
-      : 0;
-    const lift = 1 + jump * (1 + excite * 5) + wave;
     ctx.fillStyle = dot.color;
-    ctx.globalAlpha = 0.85;
     ctx.beginPath();
-    ctx.arc(dot.x, dot.y - lift, 2.6, 0, Math.PI * 2);
+    ctx.arc(dot.x, dot.y - crowdLift(dot, time, excite), 2.6, 0, TAU);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
@@ -125,22 +136,39 @@ function paintCentre(ctx) {
   ctx.fill();
 }
 
-function paintBoxes(ctx) {
+// Every marking of one penalty area, as numbers measured from the
+// pitch edge that side defends. The two areas mirror each other, so
+// one spec serves both ends: the drawing loop only flips the sign.
+function boxGeometry(side) {
   const { x, y, w, h } = PITCH;
   const cy = y + h / 2;
+  const inward = side === 0 ? 1 : -1;
+  const edge = side === 0 ? x : x + w;
+  return {
+    cy,
+    big: { x: side === 0 ? x : x + w - 150, y: cy - 130, w: 150, h: 260 },
+    six: { x: side === 0 ? x : x + w - 62, y: cy - 74, w: 62, h: 148 },
+    spot: { x: edge + inward * 108, y: cy, r: 4 },
+    arc: {
+      x: edge + inward * 108,
+      y: cy,
+      r: 58,
+      a0: side === 0 ? -Math.PI / 3 : Math.PI - Math.PI / 3,
+      a1: side === 0 ? Math.PI / 3 : Math.PI + Math.PI / 3,
+    },
+  };
+}
+
+function paintBoxes(ctx) {
   for (const side of [0, 1]) {
-    const left = side === 0;
-    const bx = left ? x : x + w - 150;
-    ctx.strokeRect(bx, cy - 130, 150, 260);
-    const sx = left ? x : x + w - 62;
-    ctx.strokeRect(sx, cy - 74, 62, 148);
-    // Penalty spot and its arc.
-    const px = left ? x + 108 : x + w - 108;
+    const g = boxGeometry(side);
+    ctx.strokeRect(g.big.x, g.big.y, g.big.w, g.big.h);
+    ctx.strokeRect(g.six.x, g.six.y, g.six.w, g.six.h);
     ctx.beginPath();
-    ctx.arc(px, cy, 4, 0, Math.PI * 2);
+    ctx.arc(g.spot.x, g.spot.y, g.spot.r, 0, TAU);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(px, cy, 58, left ? -Math.PI / 3 : Math.PI - Math.PI / 3, left ? Math.PI / 3 : Math.PI + Math.PI / 3);
+    ctx.arc(g.arc.x, g.arc.y, g.arc.r, g.arc.a0, g.arc.a1);
     ctx.stroke();
   }
 }
@@ -171,6 +199,22 @@ function paintPitch(ctx) {
   paintCorners(ctx);
 }
 
+// The mesh of one goal as separate strokes: each line is stroked on
+// its own, so where a vertical meets a horizontal the pale lines cross
+// exactly as they do when drawn one by one.
+function goalMeshSegments(gx, gw, cy) {
+  const segs = [];
+  for (let i = 1; i < 4; i++) {
+    const x = gx + (gw / 4) * i;
+    segs.push([x, cy - PITCH.goalHalf, x, cy + PITCH.goalHalf]);
+  }
+  for (let i = 1; i < 3; i++) {
+    const y = cy - PITCH.goalHalf + (PITCH.goalHalf * 2 / 3) * i;
+    segs.push([gx, y, gx + gw, y]);
+  }
+  return segs;
+}
+
 function paintGoals(ctx) {
   const cy = PITCH.y + PITCH.h / 2;
   for (const side of [0, 1]) {
@@ -182,24 +226,19 @@ function paintGoals(ctx) {
     ctx.fillRect(gx, cy - PITCH.goalHalf, gw, PITCH.goalHalf * 2);
     ctx.strokeStyle = 'rgba(255,255,255,0.5)';
     ctx.lineWidth = 1;
-    for (let i = 1; i < 4; i++) {
+    for (const [x1, y1, x2, y2] of goalMeshSegments(gx, gw, cy)) {
       ctx.beginPath();
-      ctx.moveTo(gx + (gw / 4) * i, cy - PITCH.goalHalf);
-      ctx.lineTo(gx + (gw / 4) * i, cy + PITCH.goalHalf);
-      ctx.stroke();
-    }
-    for (let i = 1; i < 3; i++) {
-      ctx.beginPath();
-      ctx.moveTo(gx, cy - PITCH.goalHalf + (PITCH.goalHalf * 2 / 3) * i);
-      ctx.lineTo(gx + gw, cy - PITCH.goalHalf + (PITCH.goalHalf * 2 / 3) * i);
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
       ctx.stroke();
     }
     // Posts and crossbar.
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 5;
+    const postX = gx + (left ? gw : 0);
     ctx.beginPath();
-    ctx.moveTo(gx + (left ? gw : 0), cy - PITCH.goalHalf);
-    ctx.lineTo(gx + (left ? gw : 0), cy + PITCH.goalHalf);
+    ctx.moveTo(postX, cy - PITCH.goalHalf);
+    ctx.lineTo(postX, cy + PITCH.goalHalf);
     ctx.stroke();
   }
 }
@@ -220,93 +259,120 @@ function paintSprintDust(ctx, player, time) {
   ctx.globalAlpha = 1;
 }
 
-function paintPlayer(ctx, player, isControlled, time) {
-  const team = player.team === 'home' ? TEAMS.home : TEAMS.away;
-  const tired = player.stamina < 30;
-  // Shadow.
+function drawShadow(ctx, x, y) {
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
   ctx.beginPath();
-  ctx.ellipse(player.x, player.y + 11, 13, 5, 0, 0, Math.PI * 2);
+  ctx.ellipse(x, y + 11, BODY_R, 5, 0, 0, TAU);
   ctx.fill();
-  if (player.sprinting) paintSprintDust(ctx, player, time);
-  // The controlled player wears a pulsing ring so the eye finds its
-  // captain. The ring turns amber when his legs are tired.
-  if (isControlled) {
-    ctx.strokeStyle = tired ? C.tired : C.gold;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(player.x, player.y, 19 + Math.sin(time * 4) * 1.5, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  // Body: kit colour, darker rim, shorts in the team's second colour,
-  // white number. The two-tone kit is what tells the teams apart when
-  // the screenshot is shrunk to a contact sheet.
+}
+
+// The controlled player wears a pulsing ring so the eye finds its
+// captain. The ring turns amber when his legs are tired.
+function drawControlRing(ctx, x, y, time, tired) {
+  ctx.strokeStyle = tired ? C.tired : C.gold;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(x, y, RING_R + Math.sin(time * 4) * 1.5, 0, TAU);
+  ctx.stroke();
+}
+
+// Body: kit colour, darker rim, shorts in the team's second colour,
+// white number. The two-tone kit is what tells the teams apart when
+// the screenshot is shrunk to a contact sheet.
+function drawKit(ctx, player, team) {
+  const px = player.x;
+  const py = player.y;
   ctx.fillStyle = team.kit;
   ctx.beginPath();
-  ctx.arc(player.x, player.y, 13, 0, Math.PI * 2);
+  ctx.arc(px, py, BODY_R, 0, TAU);
   ctx.fill();
   ctx.strokeStyle = team.kitDark;
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.save();
   ctx.beginPath();
-  ctx.arc(player.x, player.y, 13, 0, Math.PI * 2);
+  ctx.arc(px, py, BODY_R, 0, TAU);
   ctx.clip();
   ctx.fillStyle = team.shorts;
-  ctx.fillRect(player.x - 13, player.y + 4, 26, 9);
+  ctx.fillRect(px - BODY_R, py + 4, BODY_R * 2, 9);
   ctx.restore();
   ctx.fillStyle = '#ffffff';
   ctx.font = THEME.fonts.number;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(String(player.number), player.x, player.y + 0.5);
+  ctx.fillText(String(player.number), px, py + 0.5);
   // Facing tick.
   ctx.strokeStyle = 'rgba(255,255,255,0.85)';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(player.x + player.facing * 13, player.y);
-  ctx.lineTo(player.x + player.facing * 19, player.y);
+  ctx.moveTo(px + player.facing * BODY_R, py);
+  ctx.lineTo(px + player.facing * RING_R, py);
   ctx.stroke();
+}
+
+// Stamina bar over the controlled player.
+function drawStaminaBar(ctx, player, tired) {
+  const bw = 44;
+  const bx = player.x - bw / 2;
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  softRect(ctx, bx, player.y - 30, bw, 6, 3);
+  ctx.fill();
+  ctx.fillStyle = tired ? '#e5484d' : C.gold;
+  softRect(ctx, bx + 1, player.y - 29, (bw - 2) * (player.stamina / 100), 4, 2);
+  ctx.fill();
+}
+
+function paintPlayer(ctx, player, isControlled, time) {
+  const team = player.team === 'home' ? TEAMS.home : TEAMS.away;
+  const tired = player.stamina < 30;
+  drawShadow(ctx, player.x, player.y);
+  if (player.sprinting) paintSprintDust(ctx, player, time);
+  if (isControlled) drawControlRing(ctx, player.x, player.y, time, tired);
+  drawKit(ctx, player, team);
   // A spent outfielder shows it too: a small amber dot under a tired
   // player, so tired legs read across the whole pitch, not just on
   // the captain.
   if (!isControlled && tired) {
     ctx.fillStyle = C.tired;
     ctx.beginPath();
-    ctx.arc(player.x, player.y + 20, 3, 0, Math.PI * 2);
+    ctx.arc(player.x, player.y + 20, 3, 0, TAU);
     ctx.fill();
   }
-  // Stamina bar over the controlled player.
-  if (isControlled) {
-    const bw = 44;
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    softRect(ctx, player.x - bw / 2, player.y - 30, bw, 6, 3);
-    ctx.fill();
-    ctx.fillStyle = tired ? '#e5484d' : C.gold;
-    softRect(ctx, player.x - bw / 2 + 1, player.y - 29, (bw - 2) * (player.stamina / 100), 4, 2);
-    ctx.fill();
-  }
+  if (isControlled) drawStaminaBar(ctx, player, tired);
+}
+
+// The four small dark patches on the ball, as offsets from its centre.
+const PATCHES = [
+  { dx: -5, dy: -3 },
+  { dx: 5, dy: -3 },
+  { dx: -5, dy: 4 },
+  { dx: 5, dy: 4 },
+];
+
+function paintTrailGhost(ctx, point, i) {
+  const fade = 0.34 - i * 0.05;
+  const size = BALL_R - 1 - i;
+  ctx.fillStyle = `rgba(255,255,255,${fade})`;
+  ctx.beginPath();
+  ctx.arc(point.x, point.y, size, 0, TAU);
+  ctx.fill();
 }
 
 function paintBall(ctx, ball) {
   // The trail first: a fast pass or shot leaves fading ghosts behind
   // it, so the ball reads as travelling even in a still screenshot.
   for (let i = 0; i < ball.trail.length; i++) {
-    const point = ball.trail[i];
-    ctx.fillStyle = `rgba(255,255,255,${0.34 - i * 0.05})`;
-    ctx.beginPath();
-    ctx.arc(point.x, point.y, BALL.radius - 1 - i, 0, Math.PI * 2);
-    ctx.fill();
+    paintTrailGhost(ctx, ball.trail[i], i);
   }
   // The shadow stays on the grass; the ball itself lifts on a shot.
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   ctx.beginPath();
-  ctx.ellipse(ball.x, ball.y + 7, 9 - ball.height * 0.08, 4, 0, 0, Math.PI * 2);
+  ctx.ellipse(ball.x, ball.y + 7, 9 - ball.height * 0.08, 4, 0, 0, TAU);
   ctx.fill();
   const by = ball.y - ball.height;
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(ball.x, by, BALL.radius, 0, Math.PI * 2);
+  ctx.arc(ball.x, by, BALL_R, 0, TAU);
   ctx.fill();
   ctx.strokeStyle = '#1a1a1a';
   ctx.lineWidth = 1.5;
@@ -314,11 +380,11 @@ function paintBall(ctx, ball) {
   // Patches so the ball reads at speed.
   ctx.fillStyle = '#1a1a1a';
   ctx.beginPath();
-  ctx.arc(ball.x, by, 2.6, 0, Math.PI * 2);
+  ctx.arc(ball.x, by, 2.6, 0, TAU);
   ctx.fill();
-  for (const [dx, dy] of [[-5, -3], [5, -3], [-5, 4], [5, 4]]) {
+  for (const patch of PATCHES) {
     ctx.beginPath();
-    ctx.arc(ball.x + dx, by + dy, 1.4, 0, Math.PI * 2);
+    ctx.arc(ball.x + patch.dx, by + patch.dy, 1.4, 0, TAU);
     ctx.fill();
   }
 }
@@ -336,6 +402,25 @@ function paintConfetti(ctx, pieces) {
   ctx.globalAlpha = 1;
 }
 
+// One side's chip and three-letter name on the scoreboard. The home
+// side reads left to right; the away side mirrors it. The chip and the
+// name never touch, so each side draws them in the order that reads
+// best: the home chip first, the away name first.
+function chipRect(ctx, panelX, panelY, panelW, kit, isHome) {
+  const chipX = isHome ? panelX + 12 : panelX + panelW - 38;
+  ctx.fillStyle = kit;
+  softRect(ctx, chipX, panelY + 14, 26, 24, 5);
+  ctx.fill();
+}
+
+function chipLabel(ctx, panelX, panelY, panelW, short, color, isHome) {
+  ctx.fillStyle = color;
+  ctx.font = THEME.fonts.team;
+  ctx.textAlign = isHome ? 'left' : 'right';
+  const labelX = isHome ? panelX + 46 : panelX + panelW - 46;
+  ctx.fillText(short, labelX, panelY + 27);
+}
+
 function paintScoreboard(ctx, match, time) {
   const w = 400;
   const h = 52;
@@ -347,22 +432,15 @@ function paintScoreboard(ctx, match, time) {
   ctx.strokeStyle = C.gold;
   ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  // Home chip and name.
-  ctx.fillStyle = TEAMS.home.kit;
-  softRect(ctx, x + 12, y + 14, 26, 24, 5);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = THEME.fonts.team;
-  ctx.textAlign = 'left';
-  ctx.fillText('EMB', x + 46, y + 27);
+  chipRect(ctx, x, y, w, TEAMS.home.kit, true);
+  chipLabel(ctx, x, y, w, TEAMS.home.short, '#ffffff', true);
   // A pulsing LIVE dot between the home name and the score.
   const pulse = 0.55 + 0.45 * Math.sin(time * 3);
   ctx.fillStyle = C.gold;
   ctx.globalAlpha = match.phase === 'fulltime' ? 0.25 : pulse;
   ctx.beginPath();
-  ctx.arc(x + 108, y + 27, 4, 0, Math.PI * 2);
+  ctx.arc(x + 108, y + 27, 4, 0, TAU);
   ctx.fill();
   ctx.globalAlpha = 1;
   ctx.font = THEME.fonts.live;
@@ -372,13 +450,8 @@ function paintScoreboard(ctx, match, time) {
   ctx.font = THEME.fonts.score;
   ctx.textAlign = 'center';
   ctx.fillText(`${match.score.home} : ${match.score.away}`, VIEW_W / 2, y + 26);
-  // Away name and chip.
-  ctx.font = THEME.fonts.team;
-  ctx.textAlign = 'right';
-  ctx.fillText('HAR', x + w - 46, y + 27);
-  ctx.fillStyle = TEAMS.away.kit;
-  softRect(ctx, x + w - 38, y + 14, 26, 24, 5);
-  ctx.fill();
+  chipLabel(ctx, x, y, w, TEAMS.away.short, C.gold, false);
+  chipRect(ctx, x, y, w, TEAMS.away.kit, false);
   // The clock, under the score.
   ctx.fillStyle = C.gold;
   ctx.font = THEME.fonts.clock;

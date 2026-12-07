@@ -66,16 +66,19 @@ function insideMouth(y) {
 function runCelebration(match, dt, rng) {
   match.phaseTime += dt;
   match.crowdExcite = Math.max(0, match.crowdExcite - dt * 0.4);
-  for (const piece of match.confetti) {
+  // Walk the confetti backwards so a spent piece can be cut out
+  // without shifting the pieces still to fall.
+  for (let i = match.confetti.length - 1; i >= 0; i--) {
+    const piece = match.confetti[i];
     piece.vy += 300 * dt;
     piece.x += piece.vx * dt;
     piece.y += piece.vy * dt;
     piece.rot += piece.vr * dt;
     piece.life -= dt;
+    if (piece.life <= 0 || piece.y >= PITCH.y + PITCH.h + 40) {
+      match.confetti.splice(i, 1);
+    }
   }
-  match.confetti = match.confetti.filter(
-    (p) => p.life > 0 && p.y < PITCH.y + PITCH.h + 40,
-  );
   if (match.phaseTime >= 2.5) {
     const conceding = match.goalScorer === 'home' ? 'away' : 'home';
     resetForKickoff(match, conceding, rng);
@@ -111,71 +114,102 @@ function dribbleBall(match, carrier, dt) {
   }
 }
 
-// A loose ball: friction, a trail when it flies, and the first player
-// it touches gathers it.
-function rollLooseBall(match, dt) {
-  const ball = match.ball;
-  match.holdTime = 0;
-  match.holdCarrier = null;
+// Drag on a loose ball: the pace fades exponentially, and a shot's
+// lift settles back to the grass.
+function applyDrag(ball, dt) {
   const decay = Math.pow(BALL.friction, dt);
   ball.vx *= decay;
   ball.vy *= decay;
   ball.x += ball.vx * dt;
   ball.y += ball.vy * dt;
   if (ball.height > 0) ball.height = Math.max(0, ball.height - 34 * dt);
-  // A fast ball leaves ghosts behind it, so a pass or a shot reads as
-  // travelling instead of teleporting.
-  if (Math.hypot(ball.vx, ball.vy) > 300) {
+}
+
+// A fast ball leaves ghosts behind it, so a pass or a shot reads as
+// travelling instead of teleporting.
+function updateTrail(ball) {
+  const speed = Math.hypot(ball.vx, ball.vy);
+  if (speed > 300) {
     ball.trail.unshift({ x: ball.x, y: ball.y - ball.height });
-    if (ball.trail.length > 6) ball.trail.pop();
+    while (ball.trail.length > 6) ball.trail.pop();
   } else if (ball.trail.length > 0) {
     ball.trail.pop();
   }
+}
+
+// Who gathers a loose ball: the closest player who can take it. A
+// keeper may smother even a driven shot when he is right on it; an
+// outfielder can only gather a ball that has slowed enough.
+function gatherLooseBall(match) {
+  const ball = match.ball;
+  const speed = Math.hypot(ball.vx, ball.vy);
+  const driven = speed >= 640;
+  let taker = null;
+  let takerD = Infinity;
   for (const player of match.players) {
+    if (player.role !== 'keeper' && driven) continue;
+    const reach = player.role === 'keeper' ? 26 : PLAYER.radius + BALL.radius + 2;
     const d = Math.hypot(player.x - ball.x, player.y - ball.y);
-    const catchR = player.role === 'keeper' ? 26 : PLAYER.radius + BALL.radius + 2;
-    const driven = Math.hypot(ball.vx, ball.vy) >= 640;
-    // A keeper may smother even a driven shot when he is right on it;
-    // an outfielder can only gather a ball that has slowed enough.
-    if (d < catchR && (player.role === 'keeper' || !driven)) {
-      ball.owner = player.id;
-      player.hasBall = true;
-      ball.lastTouch = player.team;
-      ball.vx = 0;
-      ball.vy = 0;
-      break;
+    if (d < reach && d < takerD) {
+      takerD = d;
+      taker = player;
     }
   }
+  if (!taker) return false;
+  ball.owner = taker.id;
+  taker.hasBall = true;
+  ball.lastTouch = taker.team;
+  ball.vx = 0;
+  ball.vy = 0;
+  return true;
+}
+
+// A loose ball: friction, a trail when it flies, and the first player
+// it touches gathers it.
+function rollLooseBall(match, dt) {
+  const ball = match.ball;
+  match.holdTime = 0;
+  match.holdCarrier = null;
+  applyDrag(ball, dt);
+  updateTrail(ball);
+  gatherLooseBall(match);
+}
+
+// One wall of the pitch: which axis it sits on, where it is, and which
+// way a ball that hits it is sent back. The two goal-side walls carry
+// a mouth: a ball that crosses there with no owner is a goal, not a
+// bounce. Walking the table keeps the four walls in one place instead
+// of four near-identical branches.
+function wallSpecs() {
+  const { x, y, w, h } = PITCH;
+  return [
+    { axis: 'x', at: x, send: 1, mouth: 'away' },
+    { axis: 'x', at: x + w, send: -1, mouth: 'home' },
+    { axis: 'y', at: y, send: 1, mouth: null },
+    { axis: 'y', at: y + h, send: -1, mouth: null },
+  ];
 }
 
 // Side walls bounce the ball back in (arcade rules, no throw-ins — the
 // game never stalls), except through a goal mouth, which is a goal.
 function bounceWalls(match, rng) {
   const ball = match.ball;
-  const cy = PITCH.y + PITCH.h / 2;
-  if (ball.x < PITCH.x) {
-    if (insideMouth(ball.y) && ball.owner === null) {
-      awardGoal(match, 'away', rng);
+  for (const wall of wallSpecs()) {
+    const beyond = wall.axis === 'x'
+      ? (wall.send === 1 ? ball.x < wall.at : ball.x > wall.at)
+      : (wall.send === 1 ? ball.y < wall.at : ball.y > wall.at);
+    if (!beyond) continue;
+    if (wall.mouth && insideMouth(ball.y) && ball.owner === null) {
+      awardGoal(match, wall.mouth, rng);
       return true;
     }
-    ball.x = PITCH.x;
-    ball.vx = Math.abs(ball.vx) * 0.55;
-  }
-  if (ball.x > PITCH.x + PITCH.w) {
-    if (insideMouth(ball.y) && ball.owner === null) {
-      awardGoal(match, 'home', rng);
-      return true;
+    if (wall.axis === 'x') {
+      ball.x = wall.at;
+      ball.vx = wall.send * Math.abs(ball.vx) * 0.55;
+    } else {
+      ball.y = wall.at;
+      ball.vy = wall.send * Math.abs(ball.vy) * 0.55;
     }
-    ball.x = PITCH.x + PITCH.w;
-    ball.vx = -Math.abs(ball.vx) * 0.55;
-  }
-  if (ball.y < PITCH.y) {
-    ball.y = PITCH.y;
-    ball.vy = Math.abs(ball.vy) * 0.55;
-  }
-  if (ball.y > PITCH.y + PITCH.h) {
-    ball.y = PITCH.y + PITCH.h;
-    ball.vy = -Math.abs(ball.vy) * 0.55;
   }
   return false;
 }
@@ -229,18 +263,24 @@ function runPlay(match, human, dt, rng) {
   // even when every probabilistic choice above says no.
   const currentCarrier = withBall(match);
   if (currentCarrier && currentCarrier.id !== match.controlledId) {
-    let decision = decideOnBall(match, currentCarrier, rng);
-    if (!decision && match.holdTime > 2.0) {
-      const target = pickReceiver(match, currentCarrier);
-      if (target) decision = { type: 'pass', target };
-    }
-    if (decision && decision.type === 'pass' && decision.target) {
-      const lead = leadPoint(decision.target);
-      strikeBall(match, currentCarrier, lead.x, lead.y, BALL.passSpeed);
-    } else if (decision && decision.type === 'shoot') {
-      takeShot(match, currentCarrier);
-    }
+    actWithBall(match, currentCarrier, rng);
   }
+}
+
+// What an AI carrier does with the ball: pass, shoot, or hold it.
+function actWithBall(match, carrier, rng) {
+  let decision = decideOnBall(match, carrier, rng);
+  if (!decision && match.holdTime > 2.0) {
+    const target = pickReceiver(match, carrier);
+    if (target) decision = { type: 'pass', target };
+  }
+  if (!decision) return;
+  if (decision.type === 'pass' && decision.target) {
+    const lead = leadPoint(decision.target);
+    strikeBall(match, carrier, lead.x, lead.y, BALL.passSpeed);
+    return;
+  }
+  if (decision.type === 'shoot') takeShot(match, carrier);
 }
 
 // Step the whole match forward by dt seconds. `human` carries the

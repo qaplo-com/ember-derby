@@ -45,6 +45,27 @@ function laneGap(match, from, mate) {
   return closest;
 }
 
+// How good a teammate is as a pass target, as one number. The parts:
+// how far upfield he is, how much room he has, how open the lane to
+// him is, and how close he is to goal. Each part is capped so one
+// huge number cannot drown the rest.
+function scoreReceiver(match, from, mate, dir, goalX) {
+  let nearestFoe = Infinity;
+  for (const foe of match.players) {
+    if (foe.team === from.team) continue;
+    nearestFoe = Math.min(nearestFoe, gap(mate.x, mate.y, foe.x, foe.y));
+  }
+  const parts = [
+    { value: (mate.x - from.x) * dir, weight: 1.0 },
+    { value: Math.min(nearestFoe, 220), weight: 0.9 },
+    { value: Math.min(laneGap(match, from, mate), 120), weight: 0.6 },
+    { value: Math.max(0, 420 - gap(mate.x, mate.y, goalX, mouthMiddleY())), weight: 0.25 },
+  ];
+  let total = 0;
+  for (const part of parts) total += part.value * part.weight;
+  return total;
+}
+
 // The teammate best placed to take a pass: furthest upfield, open (no
 // opponent near him or on the lane), and close to goal.
 export function pickReceiver(match, from) {
@@ -57,25 +78,38 @@ export function pickReceiver(match, from) {
   let best = null;
   let bestScore = -Infinity;
   for (const mate of mates) {
-    const upfield = (mate.x - from.x) * dir;
-    let nearestFoe = Infinity;
-    for (const foe of match.players) {
-      if (foe.team === from.team) continue;
-      nearestFoe = Math.min(nearestFoe, gap(mate.x, mate.y, foe.x, foe.y));
-    }
-    const lane = laneGap(match, from, mate);
-    const goalCloseness = Math.max(0, 420 - gap(mate.x, mate.y, goalX, mouthMiddleY()));
-    const score =
-      upfield * 1.0 +
-      Math.min(nearestFoe, 220) * 0.9 +
-      Math.min(lane, 120) * 0.6 +
-      goalCloseness * 0.25;
+    const score = scoreReceiver(match, from, mate, dir, goalX);
     if (score > bestScore) {
       bestScore = score;
       best = mate;
     }
   }
   return best;
+}
+
+// Players of one side, nearest first to a point on the pitch.
+function nearestTo(players, x, y) {
+  return [...players].sort(
+    (a, b) => gap(a.x, a.y, x, y) - gap(b.x, b.y, x, y),
+  );
+}
+
+// Halfway between the ball and a forward: the spot that cuts the lane.
+function laneMidpoint(ball, danger) {
+  return {
+    x: limit((ball.x + danger.x) / 2, PITCH.x + 20, PITCH.x + PITCH.w - 20),
+    y: limit((ball.y + danger.y) / 2, PITCH.y + 30, PITCH.y + PITCH.h - 30),
+  };
+}
+
+// A third of the way from the ball toward the goal the side defends,
+// dropped goal-side so the defence stays between ball and goal.
+function goalSidePoint(ball, myGoalX, cy) {
+  const t = 0.35;
+  return {
+    x: limit(ball.x + (myGoalX - ball.x) * t, PITCH.x + 20, PITCH.x + PITCH.w - 20),
+    y: limit(ball.y + (cy - ball.y) * t * 0.5, PITCH.y + 30, PITCH.y + PITCH.h - 30),
+  };
 }
 
 // Where an AI player should be running right now.
@@ -90,22 +124,25 @@ function chooseDestination(match, player) {
   // a slow loose ball inside his box — a keeper who never leaves his
   // line watches through balls roll past him.
   if (player.role === 'keeper') {
-    const guardX = myGoalX + (player.team === 'home' ? KEEPER.lineOffset : -KEEPER.lineOffset);
-    const sweepX = myGoalX + (player.team === 'home' ? KEEPER.sweepOut : -KEEPER.sweepOut);
-    const ballNear = Math.abs(ball.x - myGoalX) < KEEPER.sweepRange && Math.abs(ball.y - cy) < 160;
+    const side = player.team === 'home' ? 1 : -1;
+    const guardX = myGoalX + side * KEEPER.lineOffset;
+    const sweepX = myGoalX + side * KEEPER.sweepOut;
+    const loose = ball.owner === null;
+    const nearBox = Math.abs(ball.x - myGoalX) < KEEPER.sweepRange && Math.abs(ball.y - cy) < 160;
     const slowBall = Math.hypot(ball.vx, ball.vy) < 260;
-    if (ball.owner === null && ballNear && slowBall) {
-      return { x: ball.x, y: ball.y };
-    }
-    if (ball.owner === null && ballNear) {
-      return {
-        x: sweepX,
-        y: limit(ball.y, cy - PITCH.goalHalf - 10, cy + PITCH.goalHalf + 10),
-      };
-    }
+    // Three stances, one destination: collect a slow ball at his feet,
+    // step out to cut a fast one, or hold the line and track it.
+    const stance = loose && nearBox && slowBall
+      ? 'collect'
+      : loose && nearBox
+        ? 'advance'
+        : 'guard';
+    if (stance === 'collect') return { x: ball.x, y: ball.y };
+    const lineX = stance === 'advance' ? sweepX : guardX;
+    const slack = stance === 'advance' ? 10 : 14;
     return {
-      x: guardX,
-      y: limit(ball.y, cy - PITCH.goalHalf - 14, cy + PITCH.goalHalf + 14),
+      x: lineX,
+      y: limit(ball.y, cy - PITCH.goalHalf - slack, cy + PITCH.goalHalf + slack),
     };
   }
 
@@ -154,29 +191,18 @@ function chooseDestination(match, player) {
   // Defending: the closest outfielder presses the carrier; the next
   // one cuts the lane to the most dangerous forward; the rest drop
   // goal-side, between the ball and their own goal.
-  const foes = match.players.filter((p) => p.team === player.team && p.role !== 'keeper');
-  const sorted = [...foes].sort(
-    (a, b) => gap(a.x, a.y, ball.x, ball.y) - gap(b.x, b.y, ball.x, ball.y),
-  );
-  if (sorted[0] && sorted[0].id === player.id) {
+  const outfield = match.players.filter((p) => p.team === player.team && p.role !== 'keeper');
+  const byBall = nearestTo(outfield, ball.x, ball.y);
+  const pressRank = byBall.findIndex((p) => p.id === player.id);
+  if (pressRank === 0) {
     return { x: ball.x, y: ball.y };
   }
-  if (sorted[1] && sorted[1].id === player.id) {
-    const danger = match.players
-      .filter((p) => p.team !== player.team && p.role === 'forward')
-      .sort((a, b) => gap(a.x, a.y, theirGoalX, cy) - gap(b.x, b.y, theirGoalX, cy))[0];
-    if (danger) {
-      return {
-        x: limit((ball.x + danger.x) / 2, PITCH.x + 20, PITCH.x + PITCH.w - 20),
-        y: limit((ball.y + danger.y) / 2, PITCH.y + 30, PITCH.y + PITCH.h - 30),
-      };
-    }
+  if (pressRank === 1) {
+    const forwards = match.players.filter((p) => p.team !== player.team && p.role === 'forward');
+    const danger = nearestTo(forwards, theirGoalX, cy)[0];
+    if (danger) return laneMidpoint(ball, danger);
   }
-  const t = 0.35;
-  return {
-    x: limit(ball.x + (myGoalX - ball.x) * t, PITCH.x + 20, PITCH.x + PITCH.w - 20),
-    y: limit(ball.y + (cy - ball.y) * t * 0.5, PITCH.y + 30, PITCH.y + PITCH.h - 30),
-  };
+  return goalSidePoint(ball, myGoalX, cy);
 }
 
 // Give every non-human player that needs one a fresh destination.
@@ -222,18 +248,26 @@ export function decideOnBall(match, carrier, rng) {
   const inRange = goalDist < 300;
   const angle = Math.abs(Math.atan2(cy - carrier.y, theirGoalX - carrier.x));
   const central = angle < 0.6;
-
   // Shoot when close and central, or when a defender is closing in.
   let nearestFoe = Infinity;
   for (const p of match.players) {
     if (p.team === carrier.team) continue;
     nearestFoe = Math.min(nearestFoe, gap(carrier.x, carrier.y, p.x, p.y));
   }
-  if (inRange && central && rng() < 0.55) return { type: 'shoot' };
-  if (nearestFoe < 46 && rng() < 0.7) {
+  // The carrier's options, best first. A rule fires only when its
+  // situation holds and the dice favour it; a pass that finds no
+  // receiver simply falls through to the next rule.
+  const options = [
+    { kind: 'shoot', when: inRange && central, chance: 0.55 },
+    { kind: 'pass', when: nearestFoe < 46, chance: 0.7 },
+    { kind: 'shoot', when: goalDist < 210, chance: 0.2 },
+  ];
+  for (const option of options) {
+    if (!option.when) continue;
+    if (rng() >= option.chance) continue;
+    if (option.kind === 'shoot') return { type: 'shoot' };
     const target = pickReceiver(match, carrier);
     if (target) return { type: 'pass', target };
   }
-  if (goalDist < 210 && rng() < 0.2) return { type: 'shoot' };
   return null;
 }
