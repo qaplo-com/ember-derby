@@ -1,11 +1,12 @@
 // Ember Derby — input.
-// One clear job: read the keyboard and the mouse, and remember what the
-// player is asking for this frame. Nothing here moves a player or a ball.
+// One job: read the keyboard and the mouse, and remember what the
+// player is asking for this frame. Nothing here moves a player or a
+// ball; the loop asks, then acts.
 
-export function createInput(canvas) {
+export function listenForInput(canvas) {
   const input = {
     keys: new Set(),
-    // Mouse position in canvas pixels, and a queued click (consumed once).
+    // Mouse position in canvas pixels, and a click queued to be spent once.
     mouseX: 0,
     mouseY: 0,
     clickQueued: false,
@@ -17,7 +18,7 @@ export function createInput(canvas) {
     pauseQueued: false,
   };
 
-  const KEY_ACTIONS = {
+  const KEY_TO_ACTION = {
     ' ': 'shoot',
     q: 'switch',
     Q: 'switch',
@@ -27,15 +28,17 @@ export function createInput(canvas) {
     P: 'pause',
   };
 
+  const SCROLL_KEYS = [' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
+
   window.addEventListener('keydown', (event) => {
     if (event.repeat) return;
     input.keys.add(event.key.toLowerCase());
-    const action = KEY_ACTIONS[event.key];
+    const action = KEY_TO_ACTION[event.key];
     if (action === 'shoot') input.shootQueued = true;
     if (action === 'switch') input.switchQueued = true;
     if (action === 'restart') input.restartQueued = true;
     if (action === 'pause') input.pauseQueued = true;
-    if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(event.key.toLowerCase())) {
+    if (SCROLL_KEYS.includes(event.key.toLowerCase())) {
       event.preventDefault();
     }
   });
@@ -61,7 +64,7 @@ export function createInput(canvas) {
 }
 
 // The move direction the held keys ask for, as a unit vector (or 0,0).
-export function moveDirection(input) {
+export function wantedDirection(input) {
   let x = 0;
   let y = 0;
   if (input.keys.has('a') || input.keys.has('arrowleft')) x -= 1;
@@ -73,12 +76,13 @@ export function moveDirection(input) {
   return { x: x / len, y: y / len };
 }
 
-export function isSprinting(input) {
+export function wantsSprint(input) {
   return input.keys.has('shift');
 }
 
-// Take the queued one-shot actions out of the input, so each press acts once.
-export function takeQueued(input) {
+// Take the queued one-shot actions out of the input, so each press
+// acts exactly once.
+export function drainQueued(input) {
   const queued = {
     click: input.clickQueued ? { x: input.clickX, y: input.clickY } : null,
     shoot: input.shootQueued,

@@ -1,15 +1,15 @@
 // Ember Derby — the game loop.
-// One clear job: wire input, AI, physics and rendering together, and run
-// the states of a match (kick-off, play, goal, full time). This is the
-// file index.html loads; everything else is a module it imports.
+// One job: wire input, AI, physics and rendering together, and run the
+// states of a match (kick-off, play, goal, full time). This is the file
+// index.html loads; everything else is a module it imports.
 
 import { VIEW_H, VIEW_W } from './config.js';
-import { createMatch, controlledPlayer } from './world.js';
-import { createInput, isSprinting, moveDirection, takeQueued } from './input.js';
-import { updateAI } from './ai.js';
-import { kickBall, shootBall, stepMatch } from './physics.js';
+import { controlled, newMatch } from './world.js';
+import { drainQueued, listenForInput, wantedDirection, wantsSprint } from './input.js';
+import { refreshAI } from './ai.js';
+import { advanceMatch, leadPoint, strikeBall, takeShot } from './physics.js';
 import { render } from './render.js';
-import { applyShot } from './shots.js';
+import { stageScene } from './shots.js';
 import { mulberry32 } from './random.js';
 
 const canvas = document.getElementById('game');
@@ -22,16 +22,19 @@ const shot = params.get('shot');
 const seed = Number(params.get('seed') ?? '1') || 1;
 const rng = mulberry32(seed * 7919 + 13);
 
-const match = createMatch(rng);
-const input = createInput(canvas);
+const match = newMatch(rng);
+const input = listenForInput(canvas);
 let paused = false;
 let lastTime = performance.now();
-// In shot mode the scene is frozen: the frame is the same every load,
-// so a screenshot catches the game exactly as staged.
-const shotMode = shot !== null;
-if (shotMode) applyShot(match, shot, rng);
+// Restarts draw their seed from a counter, so a rematch is a fresh
+// draw rather than the same match twice.
+let restartSeed = seed * 7919 + 13;
+// In shot mode the scene is frozen: the frame is the same on every
+// load, so a screenshot catches the game exactly as staged.
+const staging = shot !== null;
+if (staging) stageScene(match, shot, rng);
 
-function nearestHomeToBall() {
+function closestFoxToBall() {
   const ball = match.ball;
   let best = null;
   let bestD = Infinity;
@@ -46,28 +49,30 @@ function nearestHomeToBall() {
   return best;
 }
 
-function handleQueued(queued) {
+function applyQueued(queued) {
   if (queued.pause) paused = !paused;
   if (paused) return;
   if (queued.restart && match.phase === 'fulltime') {
-    const fresh = createMatch(mulberry32((Math.random() * 1e9) | 0));
+    restartSeed += 7919;
+    const fresh = newMatch(mulberry32(restartSeed));
     Object.assign(match, fresh);
     return;
   }
   if (match.phase !== 'play') return;
   if (queued.switchPlayer) {
-    const next = nearestHomeToBall();
+    const next = closestFoxToBall();
     if (next) match.controlledId = next.id;
     return;
   }
-  const me = controlledPlayer(match);
+  const me = controlled(match);
   if (!me || !me.hasBall) return;
   if (queued.shoot) {
-    shootBall(match, me);
+    takeShot(match, me);
     return;
   }
   if (queued.click) {
-    // Pass toward the click: to the teammate nearest where you pointed.
+    // Pass toward the click: to the teammate nearest where you pointed,
+    // leading him on his run so the ball arrives where he is going.
     let best = null;
     let bestD = Infinity;
     for (const p of match.players) {
@@ -78,38 +83,47 @@ function handleQueued(queued) {
         best = p;
       }
     }
-    if (best) kickBall(match, me, best.x, best.y, 520);
+    if (best) {
+      const lead = leadPoint(best);
+      strikeBall(match, me, lead.x, lead.y, 520);
+    }
   }
 }
 
-function frame(now) {
+function updateStatusLine() {
+  const el = document.getElementById('status');
+  if (match.phase === 'fulltime') {
+    el.textContent = `Full time — Ember Foxes ${match.score.home} · Harbor Herons ${match.score.away}. Press R for a rematch.`;
+  } else {
+    el.textContent = `Ember Foxes ${match.score.home}, Harbor Herons ${match.score.away}. ${Math.ceil(match.clock)} seconds left.`;
+  }
+}
+
+function tick(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
-  const queued = takeQueued(input);
-  handleQueued(queued);
+  const queued = drainQueued(input);
+  applyQueued(queued);
 
-  if (!shotMode && !paused && match.phase !== 'fulltime') {
+  if (!staging && !paused && match.phase !== 'fulltime') {
     // When the Herons win the ball, control jumps to the Fox nearest it.
     const before = match.ball.lastTouch;
-    const dir = moveDirection(input);
-    updateAI(match, dt);
-    stepMatch(match, { vx: dir.x, vy: dir.y, sprint: isSprinting(input) }, dt, rng);
+    const dir = wantedDirection(input);
+    refreshAI(match, dt);
+    advanceMatch(match, { vx: dir.x, vy: dir.y, sprint: wantsSprint(input) }, dt, rng);
     if (before === 'home' && match.ball.lastTouch === 'away' && match.phase === 'play') {
-      const next = nearestHomeToBall();
+      const next = closestFoxToBall();
       if (next) match.controlledId = next.id;
     }
   }
 
   // Shot scenes render at a fixed moment, so the crowd is caught mid-bounce.
-  const time = shotMode ? 1.2 : now / 1000;
+  const time = staging ? 1.2 : now / 1000;
   render(ctx, match, time);
-  document.getElementById('status').textContent =
-    match.phase === 'fulltime'
-      ? `Full time: Ember Foxes ${match.score.home}, Harbor Herons ${match.score.away}. Press R to play again.`
-      : `Ember Foxes ${match.score.home}, Harbor Herons ${match.score.away}. ${Math.ceil(match.clock)} seconds left.`;
-  requestAnimationFrame(frame);
+  updateStatusLine();
+  requestAnimationFrame(tick);
 }
 
 // Expose the match for play-testing from the console.
 window.__emberDerby = { match };
-requestAnimationFrame(frame);
+requestAnimationFrame(tick);

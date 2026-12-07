@@ -1,17 +1,17 @@
 // Ember Derby — screenshot scenes.
-// One clear job: put the match into a fixed, readable state for each
-// screenshot, the same way every time for a given seed. This is the
-// kit's own pattern (the starter's shots.json drives ?shot=…&seed=…):
-// the scenes are real renders of the game's own code, frozen mid-play
-// so a screenshot catches the game at its best.
+// One job: put the match into a fixed, readable state for each shot,
+// the same way every time for a given seed. This is the kit's own
+// pattern (the starter's shots.json drives ?shot=…&seed=…): the scenes
+// are real renders of the game's own code, frozen mid-play so a
+// screenshot catches the game at its best.
 
 import { PITCH } from './config.js';
-import { controlledPlayer, resetKickoff, spawnConfetti } from './world.js';
+import { controlled, resetForKickoff, burstConfetti } from './world.js';
 
 // In shot mode nothing steps the match, so confetti spawned at the goal
-// mouth would sit in one tight clump. Advance it by hand so the
-// screenshot catches it mid-air, spread over the goal.
-function settleConfetti(pieces, seconds) {
+// mouth would sit in one tight clump. Age it by hand so the screenshot
+// catches it mid-air, spread over the goal.
+function ageConfetti(pieces, seconds) {
   for (const piece of pieces) {
     piece.x += piece.vx * seconds;
     piece.y += piece.vy * seconds + 0.5 * 300 * seconds * seconds;
@@ -20,44 +20,52 @@ function settleConfetti(pieces, seconds) {
   }
 }
 
-// Spread the outfield players around a point, for a mid-play scene.
-function scatter(match, rng, cx, cy, spreadX, spreadY) {
+// Spread the outfielders around a point, for a mid-play scene.
+function spreadOutfield(match, rng, cx, cy, spreadX, spreadY) {
+  const midX = PITCH.x + PITCH.w / 2;
+  const midY = PITCH.y + PITCH.h / 2;
   for (const player of match.players) {
     if (player.role === 'keeper') continue;
-    player.x = PITCH.x + PITCH.w / 2 + (rng() - 0.5) * spreadX + (cx - (PITCH.x + PITCH.w / 2)) * 0.4;
-    player.y = PITCH.y + PITCH.h / 2 + (rng() - 0.5) * spreadY + (cy - (PITCH.y + PITCH.h / 2)) * 0.4;
+    player.x = midX + (rng() - 0.5) * spreadX + (cx - midX) * 0.4;
+    player.y = midY + (rng() - 0.5) * spreadY + (cy - midY) * 0.4;
     player.x = Math.max(PITCH.x + 20, Math.min(PITCH.x + PITCH.w - 20, player.x));
     player.y = Math.max(PITCH.y + 20, Math.min(PITCH.y + PITCH.h - 20, player.y));
   }
 }
 
-export function applyShot(match, shot, rng) {
+// The shared opening of a scene: fresh kick-off, then the scene sets
+// its own phase, clock and score on top.
+function stageBase(match, rng, phase, clock, home, away) {
+  resetForKickoff(match, 'home', rng);
+  match.phase = phase;
+  match.phaseTime = 0;
+  match.clock = clock;
+  match.score = { home, away };
+}
+
+export function stageScene(match, shot, rng) {
   const cy = PITCH.y + PITCH.h / 2;
   if (shot === 'start') {
     // Kick-off: both teams in formation, 0-0, the clock untouched.
-    resetKickoff(match, 'home', rng);
+    resetForKickoff(match, 'home', rng);
     match.clock = 120;
     return;
   }
   if (shot === 'play') {
     // Mid-match: Ember lead 1-0, 1:12 left, and the move is on — the
-    // captain has just released a pass upfield to the No. 8, the ball
-    // travelling between them with its trail behind it, Herons pressing.
-    resetKickoff(match, 'home', rng);
-    match.phase = 'play';
-    match.phaseTime = 0;
-    match.clock = 72;
-    match.score = { home: 1, away: 0 };
-    const captain = controlledPlayer(match);
-    captain.x = PITCH.x + PITCH.w * 0.55;
-    captain.y = cy + 40;
-    captain.hasBall = false;
-    const target = match.players.find((p) => p.id === 'home-3');
-    target.x = PITCH.x + PITCH.w * 0.8;
-    target.y = cy - 70;
+    // No. 8 has just slipped a through ball to the captain, who is
+    // running onto it toward the far post, the Herons pressing.
+    stageBase(match, rng, 'play', 72, 1, 0);
+    const passer = match.players.find((p) => p.id === 'home-3');
+    passer.x = PITCH.x + PITCH.w * 0.5;
+    passer.y = cy + 60;
+    passer.hasBall = false;
+    const captain = controlled(match);
+    captain.x = PITCH.x + PITCH.w * 0.78;
+    captain.y = cy - 80;
     match.ball.owner = null;
-    match.ball.x = (captain.x + target.x) / 2;
-    match.ball.y = (captain.y + target.y) / 2;
+    match.ball.x = (passer.x + captain.x) / 2;
+    match.ball.y = (passer.y + captain.y) / 2;
     match.ball.vx = 380;
     match.ball.vy = -190;
     match.ball.lastTouch = 'home';
@@ -69,21 +77,18 @@ export function applyShot(match, shot, rng) {
         y: match.ball.y - match.ball.vy * 0.03 * i,
       });
     }
-    scatter(match, rng, captain.x, captain.y, 700, 340);
-    captain.x = PITCH.x + PITCH.w * 0.55;
-    captain.y = cy + 40;
-    target.x = PITCH.x + PITCH.w * 0.8;
-    target.y = cy - 70;
+    spreadOutfield(match, rng, captain.x, captain.y, 700, 340);
+    passer.x = PITCH.x + PITCH.w * 0.5;
+    passer.y = cy + 60;
+    captain.x = PITCH.x + PITCH.w * 0.78;
+    captain.y = cy - 80;
     return;
   }
   if (shot === 'goal') {
     // The moment after a goal: the ball in the Herons' net, the crowd
     // on its feet, GOAL! across the screen, 1-0 to the Foxes.
-    resetKickoff(match, 'home', rng);
-    match.phase = 'goal';
+    stageBase(match, rng, 'goal', 96, 1, 0);
     match.phaseTime = 0.4;
-    match.clock = 96;
-    match.score = { home: 1, away: 0 };
     match.goalScorer = 'home';
     match.crowdExcite = 1;
     match.ball.owner = null;
@@ -91,29 +96,25 @@ export function applyShot(match, shot, rng) {
     match.ball.y = cy + 10;
     match.ball.vx = 0;
     match.ball.vy = 0;
-    spawnConfetti(match, 'home', rng);
-    settleConfetti(match.confetti, 0.45);
-    match.log.push('Ember Foxes score — 1 : 0');
-    scatter(match, rng, PITCH.x + PITCH.w - 200, cy, 500, 300);
+    burstConfetti(match, 'home', rng);
+    ageConfetti(match.confetti, 0.6);
+    match.log.push('Ember Foxes strike — 1 : 0');
+    spreadOutfield(match, rng, PITCH.x + PITCH.w - 200, cy, 500, 300);
     return;
   }
   if (shot === 'end') {
     // Full time: 2-1 to the Foxes, the final whistle blown.
-    resetKickoff(match, 'home', rng);
-    match.phase = 'fulltime';
-    match.phaseTime = 0;
-    match.clock = 0;
-    match.score = { home: 2, away: 1 };
+    stageBase(match, rng, 'fulltime', 0, 2, 1);
     match.goalScorer = null;
     match.crowdExcite = 0.4;
     match.ball.owner = null;
     match.ball.x = PITCH.x + PITCH.w / 2;
     match.ball.y = cy;
-    match.log.push('Ember Foxes score — 1 : 0');
-    match.log.push('Harbor Herons score — 1 : 1');
-    match.log.push('Ember Foxes score — 2 : 1');
+    match.log.push('Ember Foxes strike — 1 : 0');
+    match.log.push('Harbor Herons strike — 1 : 1');
+    match.log.push('Ember Foxes strike — 2 : 1');
     return;
   }
-  // Unknown shot name: leave the match as a fresh kick-off.
-  resetKickoff(match, 'home', rng);
+  // An unknown shot name: leave the match as a fresh kick-off.
+  resetForKickoff(match, 'home', rng);
 }

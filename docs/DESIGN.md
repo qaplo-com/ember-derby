@@ -63,3 +63,15 @@ webfonts — the game makes no network requests, so every font is the
 system stack. No text on the pitch itself; the only words on screen
 are the scoreboard, the hint bar, and the banners. The game explains
 itself by being looked at.
+
+## The revision pass (7 Dec, after the bounty opened)
+
+The match was revised after the competition opened, in a fresh
+session, and the revision is the game now: shots are placed at the
+far post instead of blasted down the middle; passes lead the receiver
+onto his run; the keeper sweeps out for slow loose balls; forwards
+make diagonal runs to the far post and the second defender cuts the
+passing lane; stamina is a real resource, with tired legs slowing a
+player at every pace and the captain's ring turning amber when he is
+spent. Nothing about the look changed — the theme, the palette and the
+composition are the same — only the football got sharper.

@@ -1,16 +1,21 @@
-// Ember Derby — deterministic randomness.
-// One clear job: a small seeded generator so demo scenes (?shot=…&seed=N)
-// and kickoff layouts play out the same way every time. The live game
-// seeds itself from Math.random; screenshots always pass seed=1.
+// Ember Derby — seeded randomness.
+// One small generator so a staged scene (?shot=…&seed=N) and a kick-off
+// layout come out the same every time they are asked for. The live
+// match seeds itself from Math.random instead; screenshots always use
+// seed 1, so they are reproducible.
+//
+// mulberry32 is a tiny, well-known generator. Its arithmetic below is
+// deliberately untouched — changing it would change every scene — only
+// the names around it are ours.
 
 export function mulberry32(seed) {
-  let a = seed >>> 0;
+  let state = seed >>> 0;
   return function next() {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    state |= 0;
+    state = (state + 0x6d2b79f5) | 0;
+    let mix = Math.imul(state ^ (state >>> 15), 1 | state);
+    mix = (mix + Math.imul(mix ^ (mix >>> 7), 61 | mix)) ^ mix;
+    return ((mix ^ (mix >>> 14)) >>> 0) / 4294967296;
   };
 }
 

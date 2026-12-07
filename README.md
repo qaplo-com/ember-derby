@@ -31,7 +31,7 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 A match lasts 2 minutes. After a goal the crowd jumps, the scoreboard updates, and play restarts from kick-off. At full time the final score is shown and the match can be replayed.
 
-What is in the game: passing, pressing, shooting and stamina that reward shaping a move rather than chasing the ball; a goalkeeper who holds the line, dives, and distributes the ball the moment he gathers it; teammates who push into space and opponents who press the carrier; a crowd in the stands that reacts when the ball crosses the line.
+What is in the game: passing that leads the receiver onto his run, shots placed at the far post, a keeper who holds his line and sweeps out for loose balls, teammates who make diagonal runs to the far post and opponents who press the carrier and cut the lane; stamina that matters — sprinting drains it, and tired legs are slower at every pace, so a sprint has to be spent wisely. A sprinting captain kicks up dust, and his gold ring turns amber when his legs go. A goal bursts into confetti with the crowd in a wave.
 
 The look is a custom theme, "Floodlit Night" (`game/src/theme.js`): deep navy stands under warm gold floodlights, ember red against harbor teal, two-tone kits with unique shirt numbers. A fast pass or shot leaves a trail behind the ball, a goal bursts into confetti with the crowd in a wave. The design thinking is written up in [`docs/DESIGN.md`](docs/DESIGN.md).
 
